@@ -7,6 +7,7 @@ import numpy as np
 from .aperture import Aperture
 from .utils import saturate_and_bleed
 
+
 class PRF(ABC):
     @abstractmethod
     def __init__(self):
@@ -161,7 +162,7 @@ class PRF(ABC):
         """
         self.check_coordinates(targets=targets, shape=shape)
         self._prepare_supersamp_prf(targets=targets, shape=shape)
-        # Need to define model_prf as a proprety of self here so it can be used in get_aperture
+        # Need to define model_prf as attribute here so it can be used in get_aperture
         self.model_prf = self._evaluate(
             targets=targets, shape=shape, origin=origin, dx=0, dy=0
         )
@@ -190,10 +191,13 @@ class PRF(ABC):
                     )
 
             # saturate and bleed the prf flux for all targets in the cube
-            self.model_prf = np.array(
+            # keep saturated model in flux space as attribute to use it in get_aperture for consistency
+            self.model_flux = np.array(
                 [saturate_and_bleed(x, well_depth=saturation_limit) for x in prf_flux]
             )
-        return self.model_prf
+            return self.model_flux
+        else:
+            return self.model_prf
 
     def get_aperture(
         self,
@@ -219,21 +223,22 @@ class PRF(ABC):
             data cube. Computes the local minima of the cumulative S/N and returns the
             pixel index for which this occurs. This is then used to create the aperture.
             - "simple": Computed using the target prf model only. Calculates the cumulative
-            relative flux and uses a completness parameter input by the user to
+            relative flux and uses a completeness parameter input by the user to
             determine the aperture.
-            - "balanced": This is computes the aperture based on user input crowdsap and
+            - "balanced": This computes the aperture based on user input crowdsap and
             flfrcsap values.
         completeness : float
-            The relative fraction of flux within a given aperture divided by the total
-            flux of the object. This value is used to compute the simple aperture.
+            The relative fraction of PRF signal within a given aperture. This value is used
+            to compute the 'simple' aperture. Value is in the [0, 1] range.
         crowding_metric: Float
             The crowding metric reflects what fraction of the flux in the aperture is
-            due to the target itself not the nearby light sources. Should be flux of
+            due to the target itself not the nearby light sources. It is flux of
             source/total flux of everything in the prf data cube.
+            Value is in the [0, 1] range, with 1 no contamination.
         fluxfrac_metric: Float
-            The flux fraction is similar to excess flux leaking into the aperture, a
-            fraction of the prf of the target may not be captured in it. To account
-            for this missing fraction, the flux fraction is computed.
+            The fraction of flux enclosed by the aperture mask over the total flux of the
+            source. This argument is used to compute the 'balanced' aperture.
+            Values is in the [0, 1] range. Equivalent to `completeness`.
         target_index: int
             The index of the target within the prf data cube.
         source_mag: List[float] or np.ndarray
@@ -248,12 +253,24 @@ class PRF(ABC):
         A boolean array which can be used as an aperture within lightkurve.
 
         """
+        # check the prf model was evaluated before
+        if not hasattr(self, "model_prf"):
+            raise AttributeError(
+                "Please evaluate the PRF model first using the `.evaluate` method."
+            )
+
         # in case no mission assigned (e.g. for for the abstract method) we use "generic"
         if not hasattr(self, "mission"):
             self.mission = "generic"
 
+        # we have two cases for the evaluated PRF models:
+        # 1. no saturation applied in self.evaluate, this means self.model_prf is normalized to 1 and the
+        #    Aperture module needs the source magnitudes to compute the scene in flux space.
+        # 2. saturation applied in self.evaluate, self.model_prf is in flux units and the Aperture module
+        # .   does not need the source magnitudes.
         self.aperture_model = Aperture(
             model_prf=self.model_prf,
+            model_flux=getattr(self, "model_flux", None),
             source_mag=source_mag,
             target_index=target_index,
             mission=self.mission,

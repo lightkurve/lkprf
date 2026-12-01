@@ -1,7 +1,7 @@
 # Standard library
 import os  # noqa
 import logging
-from .version import __version__
+from .version import __version__  # noqa
 
 PACKAGEDIR = os.path.abspath(os.path.dirname(__file__))
 

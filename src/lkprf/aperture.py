@@ -1,12 +1,19 @@
 """Class to create apertures for PRF models."""
 
+import warnings
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
 
-from . import logger
+from .utils import LKPRFWarning
 
-ZP_MISSION = {"kepler": 25.132, "k2": 25.132, "tess": 20.44}
+# Mission photometric zero points from:
+# - Kepler Instrument Handbook
+#    fkep = (10.0**(-0.4*(kepmag - 12.0)))*f12
+#    f12 = 1.74e5 # electrons/sec
+# - TESS Instrument Handbook
+#    Flux [e-/s] = 10[(20.44-Tmag)/2.5]
+PHOT_ZP = {"kepler": 25.101, "k2": 25.101, "tess": 20.44}
 
 
 class Aperture:
@@ -42,6 +49,7 @@ class Aperture:
     def __init__(
         self,
         model_prf: np.ndarray,
+        model_flux: Optional[np.ndarray] = None,
         source_mag: Optional[Union[List[float], np.ndarray]] = None,
         target_index: int = 0,
         mission: str = "TESS",
@@ -54,10 +62,16 @@ class Aperture:
             Array of PRF models for one or more sources. The first dimension
             corresponds to the sources and the remaining dimensions define the
             image shape.
+        model_flux: np.ndarray, optional
+            Array of sources flux model. Has the same shape as `model_prf`. It is
+            usually computed as `model_prf * source_flux`. If not provided, `source_mag`
+            will be used to compute the source flux. To account for saturation
+            effects when computing apertures, use this argument to provided a saturated
+            model (e.g. from `PRF.evaluate(saturate=True)).
         source_mag : array-like of float, optional
             Apparent magnitudes for each source in the same order as `model_prf`.
-            If not provided, a default magnitude of 10.0 is assumed for all
-            sources.
+            If not provided, use `model_flux` argument or a default magnitude of 10.0 is
+            assumed for all sources.
         target_index : int, default 0
             Index of the source to treat as the target when building the aperture.
         mission : str, default "TESS"
@@ -65,19 +79,27 @@ class Aperture:
             to fluxes. Supported values include "kepler", "k2", and "tess".
         """
 
-        # we check if target list is within number of sources
+        # we check if target_index with within the total number of modeled sources
         if target_index > len(model_prf):
-            raise ValueError("Provided target index is out of size for `mode_prf`")
+            raise ValueError("Provided target index is out of size for `model_prf`")
 
         self.model_prf = model_prf.reshape(len(model_prf), -1)
         self.source_mag = source_mag
         self.target_index = target_index
-        self.mission = mission
-
+        self.mission = mission.lower()
         self.image_shape = model_prf.shape[1:]
 
-        # compute the scene model (cube) in flux units
-        self.scene_flux_cube = self._compute_prf_flux()
+        # compute the scene model (cube) in flux units if not provided in model_flux
+        if model_flux is None:
+            if self.mission not in PHOT_ZP:
+                warnings.warn(
+                    f"The provided mission is not one of {PHOT_ZP.keys()}. "
+                    "Computed PRF models in flux units will not be accurate.",
+                    LKPRFWarning,
+                )
+            self.scene_flux_cube = self._compute_prf_flux()
+        else:
+            self.scene_flux_cube = model_flux.reshape(len(model_prf), -1)
         # compute the target flux and scene flux
         self.target_flux = self.scene_flux_cube[self.target_index].ravel()
         self.scene_flux = self.scene_flux_cube.sum(axis=0).ravel()
@@ -94,10 +116,11 @@ class Aperture:
         """
 
         if self.source_mag is None:
-            logger.warning(
+            warnings.warn(
                 "Source magnitude not provided, for accurate aperture construction "
                 "and metric estimation please provide these values. "
-                "Using constant magnitude 10.0 for all sources as default."
+                "Using constant magnitude 10.0 for all sources as default.",
+                LKPRFWarning,
             )
             self.source_mag = np.ones(len(self.model_prf), dtype=float) * 10
         # we check if the number of rows in model_prf is the same as provided sources
@@ -108,7 +131,9 @@ class Aperture:
         if isinstance(self.source_mag, list):
             self.source_mag = np.array(self.source_mag).ravel()
 
-        zpt = ZP_MISSION.get(self.mission.lower(), 20.0)
+        # if requested mission not in zero point dictionary will use a default value of 20.0
+        # as computing the aperture mask only needs relative flux values between sources in the scene
+        zpt = PHOT_ZP.get(self.mission, 20.0)
 
         # convert Tmag to flux values and dot with PRF model
         tess_flux = 10 ** ((zpt - self.source_mag) / 2.5)
@@ -177,7 +202,7 @@ class Aperture:
             'C' and 'D')
         quantization_noise : float, default 0.0
             Additional quantization-noise term in the same flux units as the
-            model. This noise is computed as (Smith et al. 2016):
+            model. This noise is computed as (Smith et al. 2016 https://doi.org/10.1088/1538-3873/128/970/124501):
                 quant_noise = sqrt(n_c / 12) * (w/ 2 ^(n_b -1)) ** 2
             where n_c is the number of cadences in a co-added observation, w is the
             well depth of the detector, and n_b is the number of bits in the analog-to-digital
@@ -206,14 +231,13 @@ class Aperture:
 
         return cumulative_snr
 
-    def compute_CROWDSAP(self, aperture) -> float:
+    def compute_CROWDSAP(self, aperture_mask) -> float:
         """Compute the crowding metric for a given aperture mask.
 
         Parameters
         ----------
-        aperture : array-like
-            Boolean mask or weighted aperture definition applied to the
-            flattened pixel array.
+        aperture_mask : np.ndarray, boolean
+            Aperture mask used to compute the metric value.
 
         Returns
         -------
@@ -222,23 +246,22 @@ class Aperture:
         """
 
         # Get sum of target flux in aperture
-        sum_target_flux = np.sum(self.target_flux * aperture.ravel())
+        sum_target_flux = np.sum(self.target_flux * aperture_mask.ravel())
 
         # Get sum of all flux in aperture
-        all_flux = np.sum(self.scene_flux * aperture.ravel())
+        all_flux = np.sum(self.scene_flux * aperture_mask.ravel())
 
-        Di = sum_target_flux / all_flux
+        crowd_frac = sum_target_flux / all_flux
 
-        return Di
+        return crowd_frac
 
-    def compute_FLFRCSAP(self, aperture) -> float:
+    def compute_FLFRCSAP(self, aperture_mask) -> float:
         """Compute the flux-fraction metric for a given aperture mask.
 
         Parameters
         ----------
-        aperture : array-like
-            Boolean mask or weighted aperture definition applied to the
-            flattened pixel array.
+        aperture_mask : np.ndarray, boolean
+            Aperture mask used to compute the metric value.
 
         Returns
         -------
@@ -248,7 +271,7 @@ class Aperture:
         """
 
         # Get sum of target flux in aperture
-        sum_target_flux = np.sum(self.target_flux * aperture.ravel())
+        sum_target_flux = np.sum(self.target_flux * aperture_mask.ravel())
 
         # Get sum of all flux in aperture
         flux_frac = sum_target_flux / self.target_flux.sum()
@@ -268,9 +291,12 @@ class Aperture:
         -------
         aperture mask: np.ndarray
             A 2D boolean aperture mask
-        Di: float
+        crowd_frac: float
             Its corresponding crowding metric.
         """
+
+        if completeness < 0 or completeness > 1:
+            raise ValueError("`completeness` is not in the valid range [0, 1]")
 
         # Calclate the flux fraction
         FLFRCSAP = self._compute_cumulative_FLFRCSAP()
@@ -285,10 +311,16 @@ class Aperture:
         indexes_to_set_true = self.sort_index[0 : index_pixel + 1]
         aperture_mask[indexes_to_set_true] = True
 
-        # Calculate Dilution factor
-        Di = self.compute_CROWDSAP(aperture_mask)
+        if aperture_mask.sum() == 0:
+            warnings.warn(
+                "The method did not find an aperture that meets the criteria, the created aperture is empty.",
+                LKPRFWarning,
+            )
 
-        return aperture_mask.reshape(self.image_shape), Di
+        # Calculate crowding factor
+        crowd_frac = self.compute_CROWDSAP(aperture_mask)
+
+        return aperture_mask.reshape(self.image_shape), crowd_frac
 
     def SNR_aperture(self, **kwargs) -> Tuple[np.ndarray, float]:
         """Construct an aperture that maximizes the cumulative signal-to-noise.
@@ -313,15 +345,21 @@ class Aperture:
         # Find the exact number of pixels that maximizes the cumulative SNR
         optimal_pixel_count = np.argmax(cumulative_snr) + 1
 
-        # 6. Create the initial unconstrained optimal mask
+        # Create the initial unconstrained optimal mask
         optimal_indices = self.sort_index[:optimal_pixel_count]
         aperture_mask = np.zeros_like(cumulative_snr, dtype=bool)
         aperture_mask[optimal_indices] = True
 
-        # Calculate Dilution factor
-        Di = self.compute_CROWDSAP(aperture_mask)
+        if aperture_mask.sum() == 0:
+            warnings.warn(
+                "The method did not find an aperture that meets the criteria, the created aperture is empty.",
+                LKPRFWarning,
+            )
 
-        return aperture_mask.reshape(self.image_shape), Di
+        # Calculate crowding factor
+        crowd_frac = self.compute_CROWDSAP(aperture_mask)
+
+        return aperture_mask.reshape(self.image_shape), crowd_frac
 
     def balanced_aperture(
         self, crowding_metric: float = 0.8, fluxfrac_metric: float = 0.9
@@ -332,9 +370,10 @@ class Aperture:
         ----------
         crowding_metric : float, default 0.8
             Minimum crowding fraction required for inclusion in the aperture.
+            Valid values are in the [0, 1] range, where 1 is no contamination and 0 is fully contaminated.
         fluxfrac_metric : float, default 0.9
             Maximum flux-fraction threshold required for inclusion in the
-            aperture.
+            aperture. Valid values are in the [0, 1] range. Where 1 is all total flux and 0 is no enclosed flux.
 
         Returns
         -------
@@ -344,6 +383,16 @@ class Aperture:
             Its corresponding crowding metric.
         """
 
+        if (
+            crowding_metric < 0
+            or crowding_metric > 1
+            or fluxfrac_metric < 0
+            or fluxfrac_metric > 1
+        ):
+            raise ValueError(
+                "One of `fluxfrac_metric` or `crowding_metric` is not in the valid range [0, 1]"
+            )
+
         # Calculate the cumulative crowdfrac
         crowding = self._compute_cumulative_CROWDSAP()
 
@@ -351,18 +400,25 @@ class Aperture:
         flfrac = self._compute_cumulative_FLFRCSAP()
 
         vals = []
+        # add sorted pixels untill fluxfrac and crowding metrics are met
         for a in range(len(crowding)):
             if flfrac[a] < fluxfrac_metric and crowding[a] > crowding_metric:
                 vals.append(a)
 
+        # check if no pixels are selected and raise error
+        if len(vals):
+            warnings.warn(
+                "The method did not find an aperture that meets the criteria, the created aperture is empty.",
+                LKPRFWarning,
+            )
+
+        # create aperture mask with selected pixels
         shape = self.model_prf.shape[1:]
         aperture_mask = np.full(shape, False, dtype=bool).flatten()
         indexes_to_set_true = self.sort_index[vals]
+        aperture_mask[indexes_to_set_true] = True
 
-        for index in indexes_to_set_true:
-            aperture_mask[index] = True
+        # Calculate crowding factor
+        crowd_frac = self.compute_CROWDSAP(aperture_mask)
 
-        # Calculate Dilution factor
-        Di = self.compute_CROWDSAP(aperture_mask)
-
-        return aperture_mask.reshape(self.image_shape), Di
+        return aperture_mask.reshape(self.image_shape), crowd_frac
