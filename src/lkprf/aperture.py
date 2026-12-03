@@ -91,12 +91,6 @@ class Aperture:
 
         # compute the scene model (cube) in flux units if not provided in model_flux
         if model_flux is None:
-            if self.mission not in PHOT_ZP:
-                warnings.warn(
-                    f"The provided mission is not one of {PHOT_ZP.keys()}. "
-                    "Computed PRF models in flux units will not be accurate.",
-                    LKPRFWarning,
-                )
             self.scene_flux_cube = self._compute_prf_flux()
         else:
             self.scene_flux_cube = model_flux.reshape(len(model_prf), -1)
@@ -133,6 +127,12 @@ class Aperture:
 
         # if requested mission not in zero point dictionary will use a default value of 20.0
         # as computing the aperture mask only needs relative flux values between sources in the scene
+        if self.mission not in PHOT_ZP:
+            warnings.warn(
+                f"The provided mission is not one of {PHOT_ZP.keys()} and no photometric zero-point value is available. "
+                "Will use a default value of 20.0 for the zero-point, therefore the computed flux values will be relative and not absolute. ",
+                LKPRFWarning,
+            )
         zpt = PHOT_ZP.get(self.mission, 20.0)
 
         # convert Tmag to flux values and dot with PRF model
