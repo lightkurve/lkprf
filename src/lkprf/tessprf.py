@@ -9,7 +9,6 @@ import warnings
 from scipy.interpolate import RectBivariateSpline
 
 from .prfmodel import PRF
-from scipy.interpolate import RectBivariateSpline
 
 
 class TESSPRF(PRF):
@@ -52,7 +51,6 @@ class TESSPRF(PRF):
             )
 
         if ((np.atleast_1d(column) + shape[1]) >= 2093).any():
-
             warnings.warn(
                 "`targets` contains collateral pixels: Column(s) >= 2093 ",
                 LKPRFWarning,

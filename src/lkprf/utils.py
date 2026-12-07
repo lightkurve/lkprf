@@ -57,6 +57,7 @@ def channel_to_module_output(channel):
     modout = np.where(lookup == channel)
     return modout[0][0], modout[1][0]
 
+
 def saturate_and_bleed(prf_flux: np.ndarray, well_depth: float = 1.5e5) -> np.ndarray:
     """
     Applies CCD saturation and bleed column effects to a PRF flux model.
@@ -132,6 +133,7 @@ def saturate_and_bleed(prf_flux: np.ndarray, well_depth: float = 1.5e5) -> np.nd
         sat_flux[:, c] = col_flux
 
     return sat_flux
+
 
 class LKPRFWarning(Warning):
     """Class for lkprf warnings."""

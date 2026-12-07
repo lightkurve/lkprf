@@ -9,7 +9,6 @@ import warnings
 from scipy.interpolate import RectBivariateSpline
 
 from .prfmodel import PRF
-from scipy.interpolate import RectBivariateSpline
 
 
 class KeplerPRF(PRF):
